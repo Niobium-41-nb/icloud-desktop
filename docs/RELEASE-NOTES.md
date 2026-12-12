@@ -1,3 +1,16 @@
+## v1.0.3 更新
+
+- 发行方式改为 **NSIS 安装包**：下载 `iCloud-1.0.3-Setup-x64.exe` 双击安装，
+  按用户安装到 `%LOCALAPPDATA%\Programs\iCloud`，不需要管理员权限，可改安装目录。
+- 安装过程自动创建开始菜单与桌面快捷方式并写入 AppUserModelID（系统通知归属为
+  iCloud 的前提）、注册 `icloud://` 深链接，并在「应用和功能」中登记卸载项。
+- 卸载默认保留登录状态与设置；要清空数据，卸载后删除 `%APPDATA%\iCloudDesktop`。
+- 安装包约 121 MB，比便携 ZIP（约 151 MB）小 30 MB。
+- 便携 ZIP 仍然提供：解压即用，但需要手动运行目录内的 `install.ps1` 才能获得
+  正确的通知归属。
+- 打包配置移到 `electron-builder.yml`；`npm run dist` 生成安装包，
+  `npm run package` 继续生成便携目录，CI 两个都产出。
+
 ## v1.0.2 更新
 
 - 新增右键菜单：撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选、拼写建议、复制链接地址、

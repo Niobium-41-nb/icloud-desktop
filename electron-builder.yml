@@ -1,0 +1,52 @@
+# electron-builder 配置：把外壳打成 Windows 安装包（NSIS）。
+#
+#   npm run dist        # 产出 dist-installer\iCloud-<版本>-Setup-x64.exe
+#
+# 便携目录仍由 tools/package.js（npm run package）生成，两条产线并存：
+# 安装包负责快捷方式 / AUMID / 协议注册 / 卸载项，便携包用于免安装试用。
+
+appId: com.icloud.desktop
+productName: iCloud
+copyright: iCloud desktop shell
+
+directories:
+  output: dist-installer
+  buildResources: assets
+
+# 只带运行时需要的文件：外壳源码、图标与清单。
+# release/ 与 dist*/ 不在列表里，历史分发包不会再被打进 app.asar。
+files:
+  - src/**/*
+  - assets/icon.png
+  - assets/tray.png
+  - package.json
+
+asar: true
+# 没有原生模块，跳过重建。
+npmRebuild: false
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: assets/icon.ico
+  artifactName: iCloud-${version}-Setup-${arch}.${ext}
+
+nsis:
+  # 辅助式安装：可选安装目录，不需要管理员权限。
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: iCloud
+  uninstallDisplayName: iCloud ${version}
+  # 卸载保留登录状态与设置，与 uninstall.ps1 的默认行为一致。
+  deleteAppDataOnUninstall: false
+
+# 注册 icloud:// 深链接（与 install.ps1 写入的注册表项等价）。
+protocols:
+  - name: iCloud Protocol
+    schemes:
+      - icloud

@@ -1,7 +1,7 @@
 {
   "name": "icloud-desktop",
   "productName": "iCloud",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "iCloud 桌面客户端 — iCloud.com.cn 的原生桌面外壳",
   "main": "src/main.js",
@@ -11,10 +11,12 @@
     "start": "node tools/launch.js",
     "test": "node tools/test-url-policy.js && node tools/test-downloads.js && node tools/test-shell.js",
     "icon": "node tools/gen-icon.js",
-    "package": "node tools/package.js"
+    "package": "node tools/package.js",
+    "dist": "electron-builder --win nsis --x64"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",
-    "electron": "^44.9.0"
+    "electron": "^44.9.0",
+    "electron-builder": "^26.18.0"
   }
 }

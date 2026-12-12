@@ -22,30 +22,36 @@ Apple 账户凭据。**
 
 ### 安装（推荐）
 
-```powershell
-cd dist\iCloud-win32-x64
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
+从 [Releases](https://github.com/Niobium-41-nb/icloud-desktop/releases/latest) 下载
+`iCloud-<版本>-Setup-x64.exe`，双击运行。安装程序会：
 
-安装脚本会：
-
-1. 把程序复制到 `%LOCALAPPDATA%\Programs\iCloud`
+1. 按用户安装到 `%LOCALAPPDATA%\Programs\iCloud`（不需要管理员权限，可改安装目录）
 2. 创建「开始菜单」和桌面快捷方式，并写入 AppUserModelID
    （Windows 靠它把通知 / 任务栏分组 / 跳转列表归属到 iCloud）
 3. 注册 `icloud://` 协议
-4. 启动应用
+4. 在「应用和功能」中登记卸载项，并启动应用
 
-无需管理员权限。卸载：
+卸载：设置 → 应用 → iCloud → 卸载，或运行安装目录下的 `Uninstall iCloud.exe`。
+默认保留登录状态与设置；要一并清空，卸载后删除 `%APPDATA%\iCloudDesktop`。
+
+### 便携运行（ZIP）
+
+下载 `iCloud-<版本>-win32-x64.zip`，解压后运行目录内的 `install.ps1`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+脚本做的是和安装包一样的事（复制到 `%LOCALAPPDATA%\Programs\iCloud`、建快捷方式、
+写 AUMID、注册协议），只是没有卸载项。卸载：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File uninstall.ps1            # 保留登录状态
 powershell -ExecutionPolicy Bypass -File uninstall.ps1 -PurgeData # 一并删除数据
 ```
 
-### 便携运行
-
-不解压到别处、直接双击 `dist\iCloud-win32-x64\iCloud.exe` 也能用——
-只是系统通知会显示为 `Electron`（因为没有带 AUMID 的快捷方式）。
+不想安装时，直接双击解压目录里的 `iCloud.exe` 也能用——只是系统通知会显示为
+`Electron`（因为没有带 AUMID 的快捷方式）。
 
 ### 从源码运行
 
@@ -59,7 +65,15 @@ npm start
 ```powershell
 # 国内网络建议先设置镜像，否则会卡在下载 Electron 压缩包
 $env:ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'
-npm run package
+
+npm run package   # 便携目录 dist\iCloud-win32-x64
+npm run dist      # 安装包 dist-installer\iCloud-<版本>-Setup-x64.exe
+```
+
+首次构建安装包还会下载 NSIS 与 7-Zip 工具链，同样可以走镜像：
+
+```powershell
+$env:ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'
 ```
 
 GitHub 下载不稳定时，也可指定已缓存的 Electron ZIP 所在目录离线打包：
@@ -73,13 +87,14 @@ npm run package
 
 | 路径 | 说明 |
 | --- | --- |
+| `dist-installer\iCloud-<版本>-Setup-x64.exe` | 安装包（约 121 MB），双击安装，带卸载项 |
 | `dist\iCloud-win32-x64\iCloud.exe` | 可执行文件（235.7 MB，含 Electron 运行时） |
 | `dist\iCloud-win32-x64\` | 完整程序目录，拷贝即用（369 MB） |
-| `release\iCloud-<版本>-win32-x64.zip` | 单文件分发包（约 150 MB），解压后运行目录内的 `install.ps1` |
+| `release\iCloud-<版本>-win32-x64.zip` | 便携分发包（约 151 MB），解压后运行 `install.ps1` |
 
 Electron 应用无法做成真正的单文件 exe：程序必须和 `resources\app.asar`、`*.pak`、
-`*.dll` 等运行时文件同目录。因此「一个文件」的形态是 ZIP，里面的
-`iCloud.exe` 就是可执行文件。
+`*.dll` 等运行时文件同目录。所以「一个文件」的形态是安装包或 ZIP——安装包内部
+就是把这套目录释放到 `%LOCALAPPDATA%\Programs\iCloud`，ZIP 则是同一个目录的压缩。
 
 ---
 
@@ -222,6 +237,7 @@ tools/
   test-url-policy.js    跳转策略与路由表断言
   test-downloads.js     文件名净化、重名编号与进度聚合断言
   test-shell.js         缩放、窗口几何、右键菜单与加速键断言
+electron-builder.yml    安装包配置（NSIS 目标、快捷方式、协议、卸载项）
 docs/
   REVERSE-ENGINEERING.md  逆向报告：站点架构、认证、约束、设计取舍
 ```
@@ -233,6 +249,8 @@ npm start                 # 启动
 npm test                  # 跳转策略、路由、下载、缩放、窗口几何与右键菜单断言
 npm run icon              # 重新生成 assets\icon.png / icon.ico / tray.png
                           # icon.ico 内含 16–256 共 11 档，覆盖 100%/125%/150%/200% 缩放
+npm run package           # 便携目录 dist\iCloud-win32-x64
+npm run dist              # NSIS 安装包 dist-installer\iCloud-<版本>-Setup-x64.exe
 ```
 
 调试运行时应用（需带调试端口启动）：

@@ -3,6 +3,7 @@ node_modules/
 
 # 构建产物
 dist/
+dist-installer/
 release/
 
 # 本地分析草稿（含桌面截图，不入库）
