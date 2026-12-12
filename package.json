@@ -12,7 +12,7 @@
     "test": "node tools/test-url-policy.js && node tools/test-downloads.js && node tools/test-shell.js",
     "icon": "node tools/gen-icon.js",
     "package": "node tools/package.js",
-    "dist": "electron-builder --win nsis --x64"
+    "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",
