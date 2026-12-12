@@ -1,7 +1,7 @@
 'use strict';
 
 const { Menu, app } = require('electron');
-const { APPS } = require('./apps');
+const { APPS, appAccelerator } = require('./apps');
 
 /**
  * Builds the application menu. All native capabilities of the shell are
@@ -12,11 +12,14 @@ const { APPS } = require('./apps');
 function buildMenu(actions) {
   const isMac = process.platform === 'darwin';
 
-  const appItems = APPS.map((entry, index) => ({
-    label: entry.label,
-    accelerator: index === 0 ? 'Alt+0' : `Alt+${index}`,
-    click: () => actions.openApp(entry.id)
-  }));
+  const appItems = APPS.map((entry, index) => {
+    const accelerator = appAccelerator(index);
+    return {
+      label: entry.label,
+      ...(accelerator ? { accelerator } : {}),
+      click: () => actions.openApp(entry.id)
+    };
+  });
 
   const template = [];
 
@@ -87,6 +90,9 @@ function buildMenu(actions) {
     {
       label: '视图(&V)',
       submenu: [
+        { id: 'nav-back', label: '后退', accelerator: 'Alt+Left', click: actions.goBack },
+        { id: 'nav-forward', label: '前进', accelerator: 'Alt+Right', click: actions.goForward },
+        { type: 'separator' },
         { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: actions.reload },
         { label: '强制重新加载', accelerator: 'CmdOrCtrl+Shift+R', click: actions.forceReload },
         { type: 'separator' },

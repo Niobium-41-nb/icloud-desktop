@@ -3,7 +3,7 @@
 /**
  * Pure-logic checks for the URL policy and route table (no Electron needed).
  *
- *   node _re/test-nav.js
+ *   node tools/test-url-policy.js
  */
 
 const assert = require('assert');

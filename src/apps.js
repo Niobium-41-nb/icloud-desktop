@@ -24,6 +24,18 @@ const APPS = [
   { id: 'settings', label: '设置', path: '/settings/', aliases: ['settings', 'preferences', 'account'] }
 ];
 
+/**
+ * `Alt+1` … `Alt+9` for the first ten routes, nothing beyond that.
+ *
+ * Chromium only parses single-digit key identifiers, so a naive `Alt+10` is
+ * silently dropped and the menu entry ends up with a dead shortcut. Returning
+ * null keeps the menu honest instead of advertising a key that does nothing.
+ */
+function appAccelerator(index) {
+  if (!Number.isInteger(index) || index < 0 || index > 9) return null;
+  return `Alt+${index}`;
+}
+
 function urlFor(id) {
   const app = APPS.find(
     (a) => a.id === id || a.aliases.includes(String(id || '').toLowerCase())
@@ -46,4 +58,4 @@ function appForUrl(rawUrl) {
   );
 }
 
-module.exports = { ORIGIN, APPS, urlFor, appForUrl };
+module.exports = { ORIGIN, APPS, urlFor, appForUrl, appAccelerator };

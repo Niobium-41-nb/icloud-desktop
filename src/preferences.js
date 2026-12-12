@@ -64,9 +64,14 @@ async function init() {
 
   $('clear').addEventListener('click', async () => {
     $('clear').disabled = true;
-    const result = await api.clearData();
-    $('clear').disabled = false;
-    flash(result && result.ok ? '网站数据已清除' : '清除失败');
+    try {
+      const result = await api.clearData();
+      if (result && result.ok) flash('网站数据已清除，请重新登录');
+      else if (result && result.canceled) flash('已取消');
+      else flash('清除失败');
+    } finally {
+      $('clear').disabled = false;
+    }
   });
 
   $('done').addEventListener('click', () => api.close());

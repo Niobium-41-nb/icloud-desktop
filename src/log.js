@@ -6,6 +6,10 @@
  * A desktop shell has no terminal attached, so lifecycle and failure events are
  * written to `<userData>/shell.log` (rotated at ~256 KB) to keep support and
  * crash reports actionable.
+ *
+ * The size of the file is tracked in memory instead of being stat'ed on every
+ * line: this runs on the main process' hot path (navigation, downloads), where
+ * a synchronous stat per event is pure overhead.
  */
 
 const fs = require('fs');
@@ -16,6 +20,8 @@ const MAX_BYTES = 256 * 1024;
 const FILE = path.join(app.getPath('userData'), 'shell.log');
 
 let ready = false;
+/** Bytes currently in the file; -1 until the first write measures it. */
+let written = -1;
 
 function ensureDir() {
   if (ready) return;
@@ -27,19 +33,25 @@ function ensureDir() {
   }
 }
 
-function rotateIfNeeded() {
+function rotate() {
   try {
-    const stat = fs.statSync(FILE);
-    if (stat.size > MAX_BYTES) {
-      fs.renameSync(FILE, FILE + '.1');
-    }
+    fs.renameSync(FILE, FILE + '.1');
   } catch {
-    /* file may not exist yet */
+    /* nothing to rotate yet */
   }
+  written = 0;
 }
 
 function log(...parts) {
   ensureDir();
+  if (written < 0) {
+    try {
+      written = fs.statSync(FILE).size;
+    } catch {
+      written = 0;
+    }
+  }
+
   const line =
     new Date().toISOString() +
     ' ' +
@@ -56,12 +68,16 @@ function log(...parts) {
         return String(p);
       })
       .join(' ');
+
+  const payload = Buffer.from(line + '\n', 'utf8');
   try {
-    rotateIfNeeded();
-    fs.appendFileSync(FILE, line + '\n');
+    if (written + payload.length > MAX_BYTES) rotate();
+    fs.appendFileSync(FILE, payload);
+    written += payload.length;
   } catch {
     /* ignore */
   }
+
   if (process.env.ICLOUD_DESKTOP_DEBUG) {
     // eslint-disable-next-line no-console
     console.error('[shell]', line);

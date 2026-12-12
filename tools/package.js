@@ -45,11 +45,15 @@ async function main() {
     ignore: [
       /^\/_re(\/|$)/,
       /^\/dist(\/|$)/,
+      // Local release archives: without this the previous .zip (hundreds of MB)
+      // is packed into app.asar, inflating the build by ~480 MB.
+      /^\/release(\/|$)/,
       /^\/tools(\/|$)/,
       /^\/docs(\/|$)/,
       /^\/\.git(\/|$)/,
       /^\/\.github(\/|$)/,
       /^\/\.workbuddy(\/|$)/,
+      /^\/\.workbuddy-ai(\/|$)/,
       /^\/.*\.md$/,
       /^\/package-lock\.json$/
     ]

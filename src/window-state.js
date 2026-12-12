@@ -2,27 +2,64 @@
 
 /**
  * Keeps the main window on screen across monitor changes and restarts.
+ *
+ * `fitToWorkArea` is pure — the display list is injected — so the geometry
+ * rules can be unit tested without an Electron runtime.
  */
 
 const { screen } = require('electron');
 
-function clampToWorkArea(bounds) {
-  const width = Math.max(380, Math.min(bounds.width || 1280, 10000));
-  const height = Math.max(300, Math.min(bounds.height || 840, 10000));
+const MIN_WIDTH = 380;
+const MIN_HEIGHT = 300;
+const MAX_SIZE = 10000;
 
-  if (bounds.x === undefined || bounds.y === undefined) {
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function intersectionArea(a, b) {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > 0 && height > 0 ? width * height : 0;
+}
+
+/**
+ * Fits a remembered rectangle into the work area it overlaps most.
+ *
+ * A window larger than the screen (saved on a 4K display, reopened on a laptop,
+ * or left behind by a DPI change) is shrunk instead of hanging off the edge,
+ * and one remembered from a monitor that no longer exists falls back to the
+ * default size so Electron can center it.
+ */
+function fitToWorkArea(bounds, displays) {
+  const width = clamp(Math.round(bounds.width) || MIN_WIDTH, MIN_WIDTH, MAX_SIZE);
+  const height = clamp(Math.round(bounds.height) || MIN_HEIGHT, MIN_HEIGHT, MAX_SIZE);
+
+  if (!Number.isFinite(bounds.x) || !Number.isFinite(bounds.y)) {
     return { width, height };
   }
 
-  const displays = screen.getAllDisplays();
-  const visible = displays.some((d) => {
-    const wa = d.workArea;
-    const overlapX = Math.min(bounds.x + width, wa.x + wa.width) - Math.max(bounds.x, wa.x);
-    const overlapY = Math.min(bounds.y + height, wa.y + wa.height) - Math.max(bounds.y, wa.y);
-    return overlapX > 120 && overlapY > 80;
-  });
+  const rect = { x: bounds.x, y: bounds.y, width, height };
+  let target = null;
+  let best = 0;
+  for (const display of displays || []) {
+    const area = intersectionArea(rect, display.workArea);
+    if (area > best) {
+      best = area;
+      target = display;
+    }
+  }
+  if (!target) return { width, height };
 
-  return visible ? { width, height, x: bounds.x, y: bounds.y } : { width, height };
+  const wa = target.workArea;
+  const fittedWidth = Math.min(width, wa.width);
+  const fittedHeight = Math.min(height, wa.height);
+  return {
+    width: fittedWidth,
+    height: fittedHeight,
+    x: clamp(bounds.x, wa.x, wa.x + wa.width - fittedWidth),
+    y: clamp(bounds.y, wa.y, wa.y + wa.height - fittedHeight)
+  };
 }
 
 /**
@@ -33,8 +70,8 @@ function clampToWorkArea(bounds) {
 function defaultBounds() {
   const { workAreaSize } = screen.getPrimaryDisplay();
   return {
-    width: Math.min(1280, Math.max(380, Math.round((workAreaSize.width || 1280) * 0.9))),
-    height: Math.min(840, Math.max(300, Math.round((workAreaSize.height || 840) * 0.9)))
+    width: Math.min(1280, Math.max(MIN_WIDTH, Math.round((workAreaSize.width || 1280) * 0.9))),
+    height: Math.min(840, Math.max(MIN_HEIGHT, Math.round((workAreaSize.height || 840) * 0.9)))
   };
 }
 
@@ -42,7 +79,7 @@ function restore(stored) {
   if (!stored || !Number.isFinite(stored.width) || !Number.isFinite(stored.height)) {
     return defaultBounds();
   }
-  return clampToWorkArea(stored);
+  return fitToWorkArea(stored, screen.getAllDisplays());
 }
 
 function track(win, onChange) {
@@ -74,4 +111,4 @@ function track(win, onChange) {
   });
 }
 
-module.exports = { restore, track };
+module.exports = { restore, track, fitToWorkArea, MIN_WIDTH, MIN_HEIGHT };

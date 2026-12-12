@@ -12,7 +12,7 @@
 
 const path = require('path');
 const {
-  app, BrowserWindow, Menu, shell, dialog, session,
+  app, BrowserWindow, Menu, shell, dialog, session, screen,
   nativeTheme, ipcMain, Notification
 } = require('electron');
 
@@ -29,6 +29,8 @@ const { buildTray } = require('./tray');
 const { ORIGIN, APPS, urlFor, appForUrl } = require('./apps');
 const { isInAppUrl } = require('./navigation');
 const downloads = require('./downloads');
+const zoom = require('./zoom');
+const contextMenu = require('./context-menu');
 const { log } = require('./log');
 
 const APP_ID = 'com.icloud.desktop';
@@ -38,7 +40,6 @@ const TRAY_ICON_PATH = path.join(ROOT, 'assets', 'tray.png');
 const PREFS_HTML = path.join(__dirname, 'preferences.html');
 const ERROR_HTML = path.join(__dirname, 'error.html');
 
-const ZOOM_STEPS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.5, 1.75, 2, 2.5];
 const HOME = ORIGIN + '/';
 
 let mainWindow = null;
@@ -80,11 +81,39 @@ app.userAgentFallback = USER_AGENT;
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+/**
+ * Notifications are referenced until they report close/click/failure: a toast
+ * whose JS object has been collected loses its click handler, which would make
+ * "下载完成 → 在文件夹中显示" silently do nothing.
+ */
+const liveNotifications = new Set();
+
+function releaseNotification(notification) {
+  liveNotifications.delete(notification);
+  if (notification.releaseTimer) {
+    clearTimeout(notification.releaseTimer);
+    notification.releaseTimer = null;
+  }
+}
+
 function notify(title, body, onClick) {
   if (config.get('notifications') === false) return;
   if (!Notification.isSupported()) return;
+
   const notification = new Notification({ title, body, icon: ICON_PATH });
-  if (onClick) notification.on('click', onClick);
+  liveNotifications.add(notification);
+
+  notification.once('click', () => {
+    releaseNotification(notification);
+    if (onClick) onClick();
+  });
+  notification.once('close', () => releaseNotification(notification));
+  notification.once('failed', () => releaseNotification(notification));
+
+  // Windows does not always report 'close' for a toast the user ignored.
+  notification.releaseTimer = setTimeout(() => releaseNotification(notification), 5 * 60 * 1000);
+  if (notification.releaseTimer.unref) notification.releaseTimer.unref();
+
   notification.show();
 }
 
@@ -95,10 +124,24 @@ function currentZoom() {
   return config.get('zoomFactor');
 }
 
-function updateProgressBar() {
+function renderProgressBar() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const progress = downloads.aggregateProgress(activeDownloads.values());
   mainWindow.setProgressBar(progress === null ? -1 : progress, { mode: 'normal' });
+}
+
+let progressTimer = null;
+
+/**
+ * `updated` fires once per chunk; repainting the taskbar at that rate is wasted
+ * native work, so coalesce to ~10 Hz.
+ */
+function scheduleProgressBar() {
+  if (progressTimer) return;
+  progressTimer = setTimeout(() => {
+    progressTimer = null;
+    renderProgressBar();
+  }, 100);
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +181,21 @@ function windowOpenPolicy(details) {
 const policyApplied = new WeakSet();
 
 /**
+ * Keeps the window on Apple's origins: everything else is handed to the default
+ * browser. Used for fresh navigations *and* server-side redirects — an in-app
+ * page that redirects to a foreign host must not be followed inside the shell,
+ * otherwise the containment rule only holds for links the user can see.
+ */
+function containNavigation(event, url) {
+  if (isInAppUrl(url)) return;
+  event.preventDefault();
+  log('navigation blocked', url);
+  if (/^(https?|mailto|tel|sms):/i.test(url)) {
+    shell.openExternal(url).catch(() => {});
+  }
+}
+
+/**
  * Applies the containment rules to every WebContents the app ever creates,
  * including popups spawned by Apple's sign-in flow. Idempotent: WebContents are
  * visited once from `web-contents-created`.
@@ -148,15 +206,17 @@ function applyContentPolicy(contents) {
 
   contents.setWindowOpenHandler(windowOpenPolicy);
 
-  contents.on('will-navigate', (event, url) => {
-    if (isInAppUrl(url)) return;
-    event.preventDefault();
-    if (/^(https?|mailto|tel|sms):/i.test(url)) {
-      shell.openExternal(url).catch(() => {});
-    }
+  contents.on('will-navigate', (event, url) => containNavigation(event, url));
+
+  // Subframe redirects are left alone: Apple's auth iframe may hop between its
+  // own hosts, and only the top-level document defines where the window lives.
+  contents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+    if (isMainFrame !== false) containNavigation(event, url);
   });
 
   contents.on('will-attach-webview', (event) => event.preventDefault());
+
+  contextMenu.attach(contents);
 }
 
 // ---------------------------------------------------------------------------
@@ -224,19 +284,19 @@ function onWillDownload(_event, item) {
     total: item.getTotalBytes()
   };
   activeDownloads.set(id, record);
-  updateProgressBar();
+  renderProgressBar();
   log('download start', { filename, targetPath: targetPath || '(ask)' });
 
   item.on('updated', () => {
     record.received = item.getReceivedBytes();
     record.total = item.getTotalBytes();
-    updateProgressBar();
+    scheduleProgressBar();
   });
 
   item.once('done', (_e, state) => {
     activeDownloads.delete(id);
     if (targetPath) reservedDownloadPaths.delete(downloads.pathKey(targetPath));
-    updateProgressBar();
+    renderProgressBar();
     const savePath = item.getSavePath() || targetPath;
     log('download done', { filename, state, savePath });
 
@@ -254,7 +314,7 @@ function onWillDownload(_event, item) {
 // Zoom
 // ---------------------------------------------------------------------------
 function applyZoom(factor) {
-  const clamped = Math.min(2.5, Math.max(0.5, Number(factor) || 1));
+  const clamped = zoom.clampZoom(factor);
   config.set({ zoomFactor: clamped });
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.setZoomFactor(clamped);
@@ -262,12 +322,54 @@ function applyZoom(factor) {
 }
 
 function zoomBy(direction) {
-  const current = currentZoom();
-  let index = ZOOM_STEPS.findIndex((step) => step >= current - 0.001);
-  if (index === -1) index = ZOOM_STEPS.length - 1;
-  if (direction > 0 && ZOOM_STEPS[index] <= current + 0.001) index = Math.min(ZOOM_STEPS.length - 1, index + 1);
-  if (direction < 0 && ZOOM_STEPS[index] >= current - 0.001) index = Math.max(0, index - 1);
-  applyZoom(ZOOM_STEPS[index]);
+  applyZoom(zoom.stepZoom(currentZoom(), direction));
+}
+
+// ---------------------------------------------------------------------------
+// History navigation
+// ---------------------------------------------------------------------------
+function navHistory() {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  return mainWindow.webContents.navigationHistory || null;
+}
+
+function goBack() {
+  const history = navHistory();
+  try {
+    if (history && history.canGoBack()) history.goBack();
+  } catch {
+    /* window torn down mid-navigation */
+  }
+}
+
+function goForward() {
+  const history = navHistory();
+  try {
+    if (history && history.canGoForward()) history.goForward();
+  } catch {
+    /* window torn down mid-navigation */
+  }
+}
+
+/** Greys out the menu entries when there is nowhere to go. */
+function updateNavState() {
+  const menu = Menu.getApplicationMenu();
+  if (!menu) return;
+
+  const history = navHistory();
+  let back = false;
+  let forward = false;
+  try {
+    back = !!history && history.canGoBack();
+    forward = !!history && history.canGoForward();
+  } catch {
+    /* destroyed */
+  }
+
+  const backItem = menu.getMenuItemById('nav-back');
+  const forwardItem = menu.getMenuItemById('nav-forward');
+  if (backItem) backItem.enabled = back;
+  if (forwardItem) forwardItem.enabled = forward;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +423,7 @@ function createMainWindow() {
 
   mainWindow.webContents.on('did-finish-load', () => {
     mainWindow.webContents.setZoomFactor(config.get('zoomFactor'));
+    updateNavState();
   });
 
   mainWindow.webContents.on('did-create-window', (child) => {
@@ -328,12 +431,25 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.on('did-navigate', (_e, url, httpResponseCode) => {
+    updateNavState();
     if (httpResponseCode >= 400) return;
     rememberUrl(url);
   });
 
   mainWindow.webContents.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    updateNavState();
     if (isMainFrame) rememberUrl(url);
+  });
+
+  // Ctrl+wheel zoom is applied by Chromium itself. Record whatever level it
+  // lands on so the next launch starts there — the same promise the keyboard
+  // and menu zoom make.
+  mainWindow.webContents.on('zoom-changed', () => {
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const factor = zoom.clampZoom(mainWindow.webContents.getZoomFactor());
+      if (Math.abs(factor - config.get('zoomFactor')) > 0.001) config.set({ zoomFactor: factor });
+    }, 200);
   });
 
   mainWindow.webContents.on('page-title-updated', (event, title) => {
@@ -376,6 +492,16 @@ function createMainWindow() {
 
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
+
+    // F5 / Shift+F5 — muscle memory from every browser; the menu only exposes
+    // the Ctrl+R variants.
+    if (input.key === 'F5' && !input.control && !input.meta && !input.alt) {
+      event.preventDefault();
+      if (input.shift) mainWindow.webContents.reloadIgnoringCache();
+      else mainWindow.webContents.reload();
+      return;
+    }
+
     const ctrl = input.control || input.meta;
     if (!ctrl || input.alt) return;
 
@@ -389,6 +515,12 @@ function createMainWindow() {
       event.preventDefault();
       applyZoom(1);
     }
+  });
+
+  // Mouse side buttons (back/forward) — Windows delivers them as app commands.
+  mainWindow.on('app-command', (_event, command) => {
+    if (command === 'browser-backward') goBack();
+    else if (command === 'browser-forward') goForward();
   });
 
   mainWindow.on('close', (event) => {
@@ -439,6 +571,19 @@ function showTrayHint() {
 // ---------------------------------------------------------------------------
 // Preferences window
 // ---------------------------------------------------------------------------
+/**
+ * The settings window has a fixed layout, but a fixed 780 px height does not
+ * fit a 768 px laptop screen — clamp it to the work area and let the content
+ * area scroll instead.
+ */
+function prefsBounds() {
+  const { workAreaSize } = screen.getPrimaryDisplay();
+  return {
+    width: Math.min(540, Math.max(420, (workAreaSize.width || 540) - 80)),
+    height: Math.min(780, Math.max(420, (workAreaSize.height || 780) - 100))
+  };
+}
+
 function openPreferences() {
   try {
     if (prefsWindow && !prefsWindow.isDestroyed()) {
@@ -450,30 +595,29 @@ function openPreferences() {
     log('openPreferences');
 
     prefsWindow = new BrowserWindow({
-    width: 540,
-    height: 780,
-    resizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    title: 'iCloud 桌面版设置',
-    icon: ICON_PATH,
-    show: false,
-    autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#f5f5f7',
-    webPreferences: {
-      preload: path.join(__dirname, 'preferences-preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
-    }
-  });
+      ...prefsBounds(),
+      resizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      title: 'iCloud 桌面版设置',
+      icon: ICON_PATH,
+      show: false,
+      autoHideMenuBar: true,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#f5f5f7',
+      webPreferences: {
+        preload: path.join(__dirname, 'preferences-preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    });
 
-  if (prefsWindow.removeMenu) prefsWindow.removeMenu();
-  prefsWindow.loadFile(PREFS_HTML);
-  prefsWindow.once('ready-to-show', () => prefsWindow.show());
-  prefsWindow.on('closed', () => {
-    prefsWindow = null;
-  });
+    if (prefsWindow.removeMenu) prefsWindow.removeMenu();
+    prefsWindow.loadFile(PREFS_HTML);
+    prefsWindow.once('ready-to-show', () => prefsWindow.show());
+    prefsWindow.on('closed', () => {
+      prefsWindow = null;
+    });
   } catch (err) {
     log('openPreferences failed', err);
   }
@@ -502,7 +646,8 @@ function mountCrashLogging() {
   process.on('unhandledRejection', (reason) => log('unhandledRejection', reason));
 }
 
-function registerIpc() {  ipcMain.handle('settings:get', () => ({
+function registerIpc() {
+  ipcMain.handle('settings:get', () => ({
     settings: config.all(),
     meta: {
       version: app.getVersion(),
@@ -532,15 +677,36 @@ function registerIpc() {  ipcMain.handle('settings:get', () => ({
   });
 
   ipcMain.handle('app:clear-data', async () => {
+    // Signing the user out is irreversible from the app's point of view, so it
+    // always goes through an explicit confirmation instead of a single click.
+    const parent = prefsWindow && !prefsWindow.isDestroyed() ? prefsWindow : mainWindow;
+    const options = {
+      type: 'warning',
+      title: '清除网站数据',
+      message: '要清除全部网站数据吗？',
+      detail: 'Cookie、缓存与本地存储会被删除，iCloud 将退出登录，需要重新验证账户。',
+      buttons: ['取消', '清除'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    };
+    const { response } = parent
+      ? await dialog.showMessageBox(parent, options)
+      : await dialog.showMessageBox(options);
+    if (response !== 1) return { ok: false, canceled: true };
+
     try {
       const ses = session.defaultSession;
       await ses.clearStorageData();
       await ses.clearCache();
+      await ses.clearAuthCache();
       await ses.clearHostResolverCache();
       config.set({ lastUrl: '' });
+      log('site data cleared');
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(HOME);
       return { ok: true };
     } catch (err) {
+      log('clear-data failed', err);
       return { ok: false, error: err.message };
     }
   });
@@ -555,6 +721,10 @@ function registerIpc() {  ipcMain.handle('settings:get', () => ({
 // ---------------------------------------------------------------------------
 const actions = {
   showWindow: () => showMainWindow(),
+
+  goBack: () => goBack(),
+
+  goForward: () => goForward(),
 
   openApp(id) {
     showMainWindow();
@@ -680,14 +850,21 @@ function handleDeepLink(rawUrl) {
 
 function registerProtocolClient() {
   try {
-    if (process.defaultApp && process.argv.length >= 2) {
-      // Running from source: the protocol handler must re-launch electron + app.
-      app.setAsDefaultProtocolClient('icloud', process.execPath, [path.resolve(process.argv[1])]);
-    } else {
-      app.setAsDefaultProtocolClient('icloud');
-    }
+    const args = process.defaultApp && process.argv.length >= 2 ? [path.resolve(process.argv[1])] : [];
+    const exe = process.defaultApp ? process.execPath : undefined;
+
+    // Rewriting HKCU\Software\Classes\icloud on every launch is pointless work:
+    // the handler only changes when the executable itself moves.
+    const registered = exe
+      ? app.isDefaultProtocolClient('icloud', exe, args)
+      : app.isDefaultProtocolClient('icloud');
+    if (registered) return;
+
+    if (exe) app.setAsDefaultProtocolClient('icloud', exe, args);
+    else app.setAsDefaultProtocolClient('icloud');
+    log('protocol registered', { exe: exe || process.execPath });
   } catch (err) {
-    console.error('[protocol]', err.message);
+    log('protocol registration failed', err);
   }
 }
 
@@ -740,6 +917,7 @@ if (!gotLock) {
     registerProtocolClient();
 
     Menu.setApplicationMenu(buildMenu(actions));
+    updateNavState(); // nothing to go back to until the first page loads
 
     tray = buildTray({ iconPath: TRAY_ICON_PATH, actions });
     log('tray created');

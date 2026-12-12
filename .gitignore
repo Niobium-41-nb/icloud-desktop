@@ -16,3 +16,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# 本地助手工作区（记忆、草稿）
+.workbuddy/
+.workbuddy-ai/

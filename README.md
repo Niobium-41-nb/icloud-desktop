@@ -75,7 +75,7 @@ npm run package
 | --- | --- |
 | `dist\iCloud-win32-x64\iCloud.exe` | 可执行文件（235.7 MB，含 Electron 运行时） |
 | `dist\iCloud-win32-x64\` | 完整程序目录，拷贝即用（369 MB） |
-| `release\iCloud-1.0.0-win32-x64.zip` | 单文件分发包（155 MB），解压后运行目录内的 `install.ps1` |
+| `release\iCloud-<版本>-win32-x64.zip` | 单文件分发包（约 150 MB），解压后运行目录内的 `install.ps1` |
 
 Electron 应用无法做成真正的单文件 exe：程序必须和 `resources\app.asar`、`*.pak`、
 `*.dll` 等运行时文件同目录。因此「一个文件」的形态是 ZIP，里面的
@@ -92,7 +92,9 @@ Electron 应用无法做成真正的单文件 exe：程序必须和 `resources\a
 | 托盘常驻 | 关闭窗口时留在托盘，后台保持同步；托盘菜单可直接跳到各模块 |
 | 系统通知 | 网页 Notification 转发为 Windows Toast，归属显示为 `iCloud` |
 | 下载管理 | 默认存到「下载」，重名自动编号 `(1)(2)`，任务栏显示进度，完成可点击定位 |
-| 外部链接隔离 | 非 Apple 域名一律交给默认浏览器，防止在 iCloud 外壳里打开钓鱼页面 |
+| 外部链接隔离 | 非 Apple 域名一律交给默认浏览器（链接与 30x 重定向同样拦截），防止在 iCloud 外壳里打开钓鱼页面 |
+| 右键菜单 | 复制 / 粘贴 / 撤销、拼写建议、复制链接地址、复制图片、检查元素 |
+| 前进后退 | `Alt` `←` `→` 与鼠标侧键，菜单项随浏览历史自动灰显 |
 | 深链接 | `icloud://photos`、`icloud://mail`、`icloud://notes` … 激活已有窗口并跳转 |
 | 模块快切 | 菜单或 `Alt+1…9` 直接进入照片 / 云盘 / 邮件 / 备忘录 … |
 | 缩放 | `Ctrl` `+` / `-` / `0`，设置里可调到 50%–250%，跨会话记住 |
@@ -106,8 +108,11 @@ Electron 应用无法做成真正的单文件 exe：程序必须和 `resources\a
 | `Ctrl` + `Q` | 退出应用 |
 | `Ctrl` + `W` | 关闭窗口（默认隐藏到托盘，可在设置中改为直接退出） |
 | `Ctrl` + `Shift` + `W` | 立即隐藏到托盘 |
+| `Alt` + `←` / `Alt` + `→` | 后退 / 前进（鼠标侧键同样可用） |
 | `Ctrl` + `R` / `Ctrl` + `Shift` + `R` | 重新加载 / 忽略缓存重新加载 |
+| `F5` / `Shift` + `F5` | 重新加载 / 忽略缓存重新加载 |
 | `Ctrl` + `+` / `Ctrl` + `-` / `Ctrl` + `0` | 放大 / 缩小 / 实际大小 |
+| `Ctrl` + 滚轮 | 缩放，比例与键盘缩放一样跨会话记住 |
 | `F11` | 全屏 |
 | `Ctrl` + `,` | 设置 |
 | `Alt` + `0` | iCloud 首页 |
@@ -129,7 +134,7 @@ iCloud.exe --preferences    # 直接打开设置窗口
 ![设置](docs/images/04-preferences.png)
 
 启动页面（上次页面 / 首页）、开机自启、关闭到托盘、页面缩放、通知开关、
-下载是否询问位置、清除网站数据。
+下载是否询问位置、清除网站数据（需二次确认，等价于退出登录）。
 
 ---
 
@@ -196,13 +201,15 @@ Windows Hello 通行密钥，「通过 iPhone 登录 / 使用通行密钥」也�
 
 ```
 src/
-  main.js               主进程：窗口、会话、权限、下载、通知、深链接
+  main.js               主进程：窗口、会话、权限、下载、通知、深链接、导航历史
   preload.js            页面注入（只暴露一个只读标记，无特权通道）
   navigation.js         域名与跳转策略（纯函数，可单测）
-  apps.js               CloudOS 模块路由表
+  apps.js               CloudOS 模块路由表 + 加速键分配
+  context-menu.js       右键菜单（模板构建为纯函数，可单测）
+  zoom.js               缩放档位与步进（纯函数，可单测）
   menu.js / tray.js     菜单与托盘
   config.js             设置持久化（原子写）
-  window-state.js       窗口几何记忆 + 多屏修正
+  window-state.js       窗口几何记忆 + 多屏 / 分辨率修正（纯函数部分可单测）
   log.js                诊断日志
   preferences.html/js   设置窗口
   error.html            断网兜底页
@@ -213,6 +220,8 @@ tools/
   installer/            安装 / 卸载脚本
   cdp.js                开发用：通过 CDP 检查运行中的应用
   test-url-policy.js    跳转策略与路由表断言
+  test-downloads.js     文件名净化、重名编号与进度聚合断言
+  test-shell.js         缩放、窗口几何、右键菜单与加速键断言
 docs/
   REVERSE-ENGINEERING.md  逆向报告：站点架构、认证、约束、设计取舍
 ```
@@ -221,7 +230,7 @@ docs/
 
 ```powershell
 npm start                 # 启动
-npm test                  # 跳转策略、路由与下载断言
+npm test                  # 跳转策略、路由、下载、缩放、窗口几何与右键菜单断言
 npm run icon              # 重新生成 assets\icon.png / icon.ico / tray.png
                           # icon.ico 内含 16–256 共 11 档，覆盖 100%/125%/150%/200% 缩放
 ```
