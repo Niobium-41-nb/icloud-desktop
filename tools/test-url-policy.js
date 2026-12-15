@@ -41,6 +41,30 @@ check('devtools navigation', nav.isInAppUrl('devtools://devtools/bundled/inspect
 check('embedded credentials', nav.isInAppUrl('https://user:pass@www.icloud.com.cn/'), false);
 check('non-standard port', nav.isInAppUrl('https://www.icloud.com.cn:8443/'), false);
 
+// --- startup page classification ------------------------------------------
+check('app page photos', nav.isAppPageUrl('https://www.icloud.com.cn/photos/'), true);
+check('app page global mail', nav.isAppPageUrl('https://www.icloud.com/mail/'), true);
+check('bare app host', nav.isAppPageUrl('https://icloud.com.cn/'), true);
+check('auth page is not a startup page', nav.isAppPageUrl('https://idmsa.apple.com/appleauth/auth/authorize/signin'), false);
+check('blob is not a startup page', nav.isAppPageUrl('blob:https://www.icloud.com.cn/abc'), false);
+check('blank is not a startup page', nav.isAppPageUrl('about:blank'), false);
+check('http app page is not a startup page', nav.isAppPageUrl('http://www.icloud.com.cn/'), false);
+check('support page is not a startup page', nav.isAppPageUrl('https://support.apple.com/'), false);
+check('app page with credentials', nav.isAppPageUrl('https://user:pass@www.icloud.com.cn/'), false);
+check('app page on non-standard port', nav.isAppPageUrl('https://www.icloud.com.cn:8443/'), false);
+
+// --- external handler allowlist -------------------------------------------
+check('https is safe to hand to the OS', nav.isSafeExternalUrl('https://example.com/x'), true);
+check('mailto is safe to hand to the OS', nav.isSafeExternalUrl('mailto:a@b.c'), true);
+check('tel is safe to hand to the OS', nav.isSafeExternalUrl('tel:+8610000'), true);
+check('sms is safe to hand to the OS', nav.isSafeExternalUrl('sms:+8610000'), true);
+check('javascript is never safe', nav.isSafeExternalUrl('javascript:alert(1)'), false);
+check('data url is never safe', nav.isSafeExternalUrl('data:text/html,<h1>x</h1>'), false);
+check('file url is never safe', nav.isSafeExternalUrl('file:///C:/x.html'), false);
+check('custom scheme is never safe', nav.isSafeExternalUrl('steam://run/1'), false);
+check('credentialed external url is never safe', nav.isSafeExternalUrl('https://user:pass@example.com/'), false);
+check('garbage is never safe', nav.isSafeExternalUrl('not a url'), false);
+
 // --- external classification ----------------------------------------------
 check('mailto', nav.isExternalUrl('mailto:a@b.c'), true);
 check('tel', nav.isExternalUrl('tel:+8610000'), true);
@@ -63,5 +87,22 @@ check('appForUrl mail', apps.appForUrl('https://www.icloud.com.cn/mail/').id, 'm
 check('appForUrl home', apps.appForUrl('https://www.icloud.com.cn/').id, 'home');
 check('appForUrl none', apps.appForUrl('https://www.icloud.com.cn/unknown/'), null);
 check('every route unique', new Set(apps.APPS.map((a) => a.path)).size, expectedIds.length);
+
+// --- deep links ------------------------------------------------------------
+check('deep link photos', apps.deepLinkTarget('icloud://photos'), 'photos');
+check('deep link with sub-route', apps.deepLinkTarget('icloud://photos/album/1'), 'photos');
+check('deep link is case-insensitive', apps.deepLinkTarget('icloud://PHOTOS'), 'photos');
+check('deep link triple slash', apps.deepLinkTarget('icloud:///notes'), 'notes');
+check('deep link empty route', apps.deepLinkTarget('icloud://'), 'home');
+check('deep link single slash form', apps.deepLinkTarget('icloud:photos'), 'photos');
+check('deep link rejects web urls', apps.deepLinkTarget('https://www.icloud.com.cn/'), null);
+check('deep link rejects garbage', apps.deepLinkTarget('not a url'), null);
+check('deep link rejects credentials', apps.deepLinkTarget('icloud://user:pass@photos'), null);
+check('deep link rejects a port', apps.deepLinkTarget('icloud://photos:1234'), null);
+check(
+  'deep link resolves to a route url',
+  apps.urlFor(apps.deepLinkTarget('icloud://notes')),
+  'https://www.icloud.com.cn/notes/'
+);
 
 console.log(`ok — ${pass} assertions passed`);

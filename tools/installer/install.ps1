@@ -40,6 +40,21 @@ if ($sourceFull -ieq $installFull) {
   Write-Step "已在安装目录中，跳过复制"
 } else {
   Write-Step "安装到 $installFull"
+
+  # An older copy may still be running and hold iCloud.exe / Electron DLLs
+  # open, which makes robocopy fail halfway through the copy.
+  if (Test-Path $installFull) {
+    $installPrefix = $installFull.TrimEnd('\') + '\'
+    Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+      $path = $null
+      try { $path = $_.Path } catch { return }
+      if ($path -and $path.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+      }
+    }
+    Start-Sleep -Milliseconds 300
+  }
+
   New-Item -ItemType Directory -Force -Path $installFull | Out-Null
   $robocopy = Start-Process -FilePath 'robocopy.exe' `
     -ArgumentList @("`"$sourceFull`"", "`"$installFull`"", '/MIR', '/NFL', '/NDL', '/NJH', '/NJS', '/R:1', '/W:1') `

@@ -16,6 +16,7 @@ const path = require('path');
 const zoom = require(path.join(__dirname, '..', 'src', 'zoom.js'));
 const windowState = require(path.join(__dirname, '..', 'src', 'window-state.js'));
 const contextMenu = require(path.join(__dirname, '..', 'src', 'context-menu.js'));
+const permissions = require(path.join(__dirname, '..', 'src', 'permissions.js'));
 const apps = require(path.join(__dirname, '..', 'src', 'apps.js'));
 
 let pass = 0;
@@ -115,6 +116,10 @@ check('selected text menu', labelsOf(selection), ['复制', '重新加载', '检
 const link = contextMenu.buildTemplate({ linkURL: 'https://example.com/a' }, stubContents());
 check('link menu', labelsOf(link), ['在默认浏览器中打开链接', '复制链接地址', '重新加载', '检查元素']);
 
+const unsafeLink = contextMenu.buildTemplate({ linkURL: 'javascript:alert(1)' }, stubContents());
+check('unsafe link is copy-only', labelsOf(unsafeLink), ['复制链接地址', '重新加载', '检查元素']);
+check('unsafe link has no doubled separator', hasDoubledSeparator(unsafeLink), false);
+
 const editable = contextMenu.buildTemplate(
   { isEditable: true, editFlags: { canPaste: false, canUndo: true } },
   stubContents()
@@ -152,6 +157,25 @@ const wired = contextMenu.buildTemplate({ isEditable: true, editFlags: {} }, stu
 wired.find((i) => i.label === '全选').click();
 check('click reaches the WebContents', stub.calls, [['selectAll']]);
 check('editable template is stable', labelsOf(editable), labelsOf(wired));
+
+// --- permission policy -----------------------------------------------------
+const appOrigin = 'https://www.icloud.com.cn/';
+check('notifications granted on an app page', permissions.permissionDecision('notifications', appOrigin, true), true);
+check('notifications follow the user setting', permissions.permissionDecision('notifications', appOrigin, false), false);
+check('fullscreen granted on an app page', permissions.permissionDecision('fullscreen', appOrigin, true), true);
+check(
+  'clipboard granted inside Apple auth frame',
+  permissions.permissionDecision(
+    'clipboard-sanitized-write',
+    'https://idmsa.apple.com/appleauth/auth/authorize/signin',
+    true
+  ),
+  true
+);
+check('unknown permission denied', permissions.permissionDecision('geolocation', appOrigin, true), false);
+check('external origin denied', permissions.permissionDecision('fullscreen', 'https://example.com/', true), false);
+check('missing origin denied', permissions.permissionDecision('fullscreen', '', true), false);
+check('blank frame inherits app permission', permissions.permissionDecision('fullscreen', 'about:blank', true), true);
 
 // --- route accelerators ----------------------------------------------------
 check('first route uses Alt+0', apps.appAccelerator(0), 'Alt+0');

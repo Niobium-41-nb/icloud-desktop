@@ -5,12 +5,15 @@ const path = require('path');
 
 function sanitizeFilename(name) {
   let cleaned = String(name || 'download')
-    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
+    // Control, path, and bidirectional formatting characters. The latter are
+    // invisible and let a server disguise "invoice.exe" as "invoice…txt".
+    .replace(/[\u0000-\u001f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]/g, '_')
     .replace(/^\.+/, '')
     .trim()
     .replace(/[. ]+$/g, '');
 
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(cleaned)) {
+  // Windows also treats "CON .txt" as the CON device, not as a normal file.
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:[. ]|$)/i.test(cleaned)) {
     cleaned = '_' + cleaned;
   }
 

@@ -26,8 +26,9 @@ const config = require('./config');
 const windowState = require('./window-state');
 const { buildMenu } = require('./menu');
 const { buildTray } = require('./tray');
-const { ORIGIN, APPS, urlFor, appForUrl } = require('./apps');
-const { isInAppUrl } = require('./navigation');
+const { ORIGIN, urlFor, appForUrl, deepLinkTarget } = require('./apps');
+const { isInAppUrl, isAppPageUrl, isSafeExternalUrl } = require('./navigation');
+const { permissionDecision } = require('./permissions');
 const downloads = require('./downloads');
 const zoom = require('./zoom');
 const contextMenu = require('./context-menu');
@@ -47,6 +48,9 @@ let prefsWindow = null;
 let tray = null;
 let quitting = false;
 let trayHintShown = false;
+let startupComplete = false;
+let pendingDeepLink = null;
+let pendingArgv = null;
 let downloadSeq = 0;
 const activeDownloads = new Map();
 const reservedDownloadPaths = new Set();
@@ -172,7 +176,7 @@ function windowOpenPolicy(details) {
   if (isInAppUrl(url)) {
     return { action: 'allow', overrideBrowserWindowOptions: childWindowOptions() };
   }
-  if (/^(https?|mailto|tel|sms):/i.test(url)) {
+  if (isSafeExternalUrl(url)) {
     shell.openExternal(url).catch(() => {});
   }
   return { action: 'deny' };
@@ -190,7 +194,7 @@ function containNavigation(event, url) {
   if (isInAppUrl(url)) return;
   event.preventDefault();
   log('navigation blocked', url);
-  if (/^(https?|mailto|tel|sms):/i.test(url)) {
+  if (isSafeExternalUrl(url)) {
     shell.openExternal(url).catch(() => {});
   }
 }
@@ -222,27 +226,31 @@ function applyContentPolicy(contents) {
 // ---------------------------------------------------------------------------
 // Session: permissions, downloads, spellcheck
 // ---------------------------------------------------------------------------
-const GRANTED_PERMISSIONS = new Set([
-  'notifications',
-  'fullscreen',
-  'pointerLock',
-  'clipboard-sanitized-write',
-  'mediaKeySystem'
-]);
-
-function permissionDecision(permission) {
-  if (permission === 'notifications') return config.get('notifications') !== false;
-  return GRANTED_PERMISSIONS.has(permission);
+function requestOrigin(contents, details, fallback) {
+  if (details) {
+    if (typeof details.requestingUrl === 'string' && details.requestingUrl) return details.requestingUrl;
+    if (typeof details.securityOrigin === 'string' && details.securityOrigin) return details.securityOrigin;
+    if (typeof details.requestingOrigin === 'string' && details.requestingOrigin) return details.requestingOrigin;
+  }
+  if (typeof fallback === 'string' && fallback) return fallback;
+  try {
+    return contents.getURL();
+  } catch {
+    return '';
+  }
 }
 
 function setupSession() {
   const ses = session.defaultSession;
+  const notificationsEnabled = () => config.get('notifications') !== false;
 
-  ses.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permissionDecision(permission));
+  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(permissionDecision(permission, requestOrigin(contents, details), notificationsEnabled()));
   });
 
-  ses.setPermissionCheckHandler((_wc, permission) => permissionDecision(permission));
+  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
+    permissionDecision(permission, requestOrigin(contents, details, requestingOrigin), notificationsEnabled())
+  );
 
   ses.on('will-download', onWillDownload);
 
@@ -313,7 +321,52 @@ function onWillDownload(_event, item) {
 // ---------------------------------------------------------------------------
 // Zoom
 // ---------------------------------------------------------------------------
+let zoomPersistTimer = null;
+
+function clearZoomPersist() {
+  if (!zoomPersistTimer) return;
+  clearTimeout(zoomPersistTimer);
+  zoomPersistTimer = null;
+}
+
+function persistZoom(factor) {
+  const clamped = zoom.clampZoom(factor);
+  if (Math.abs(clamped - config.get('zoomFactor')) > 0.001) {
+    config.set({ zoomFactor: clamped });
+  }
+}
+
+/**
+ * Ctrl+wheel emits one `zoom-changed` event per notch. Writing settings on
+ * every event turns a gesture into a burst of JSON writes; coalesce it.
+ */
+function scheduleZoomPersist() {
+  if (zoomPersistTimer) clearTimeout(zoomPersistTimer);
+  zoomPersistTimer = setTimeout(() => {
+    zoomPersistTimer = null;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      persistZoom(mainWindow.webContents.getZoomFactor());
+    } catch {
+      /* window torn down between the timer and the read */
+    }
+  }, 200);
+}
+
+/** Flushes a pending wheel-zoom change before the settings file is written. */
+function flushZoom() {
+  if (!zoomPersistTimer) return;
+  clearZoomPersist();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    persistZoom(mainWindow.webContents.getZoomFactor());
+  } catch {
+    /* quitting */
+  }
+}
+
 function applyZoom(factor) {
+  clearZoomPersist();
   const clamped = zoom.clampZoom(factor);
   config.set({ zoomFactor: clamped });
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -378,19 +431,21 @@ function updateNavState() {
 function startUrl() {
   if (config.get('startPage') === 'last') {
     const last = config.get('lastUrl');
-    if (last && isInAppUrl(last) && !last.startsWith('file:')) return last;
+    // Only real CloudOS pages are resumable; an auth iframe URL or a blob
+    // document would open as a dead or misleading startup page.
+    if (isAppPageUrl(last)) return last;
   }
   return HOME;
 }
 
-function createMainWindow() {
+function createMainWindow(initialUrl) {
   const restored = windowState.restore(config.get('bounds'));
   log('createMainWindow', { restored, stored: config.get('bounds'), maximized: config.get('maximized') });
 
   mainWindow = new BrowserWindow({
     ...restored,
-    minWidth: 380,
-    minHeight: 300,
+    minWidth: windowState.MIN_WIDTH,
+    minHeight: windowState.MIN_HEIGHT,
     show: false,
     title: 'iCloud',
     icon: ICON_PATH,
@@ -444,13 +499,7 @@ function createMainWindow() {
   // Ctrl+wheel zoom is applied by Chromium itself. Record whatever level it
   // lands on so the next launch starts there — the same promise the keyboard
   // and menu zoom make.
-  mainWindow.webContents.on('zoom-changed', () => {
-    setTimeout(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      const factor = zoom.clampZoom(mainWindow.webContents.getZoomFactor());
-      if (Math.abs(factor - config.get('zoomFactor')) > 0.001) config.set({ zoomFactor: factor });
-    }, 200);
-  });
+  mainWindow.webContents.on('zoom-changed', scheduleZoomPersist);
 
   mainWindow.webContents.on('page-title-updated', (event, title) => {
     event.preventDefault();
@@ -465,9 +514,13 @@ function createMainWindow() {
     if (!validatedUrl || validatedUrl.startsWith('file:')) return;
     const current = mainWindow.webContents.getURL();
     if (current.startsWith('file:')) return;
-    mainWindow.loadFile(ERROR_HTML, {
-      query: { code: String(code), desc: description || '', url: validatedUrl }
-    });
+    mainWindow
+      .loadFile(ERROR_HTML, {
+        query: { code: String(code), desc: description || '', url: validatedUrl }
+      })
+      .catch(() => {
+        /* the window is gone or already navigating elsewhere */
+      });
   });
 
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
@@ -543,11 +596,14 @@ function createMainWindow() {
     config.set({ bounds, maximized });
   });
 
-  mainWindow.loadURL(startUrl());
+  mainWindow.loadURL(initialUrl || startUrl()).catch(() => {
+    // did-fail-load renders the offline page; aborting a superseded load is
+    // also expected, so the rejection itself needs no handling.
+  });
 }
 
 function rememberUrl(url) {
-  if (!url || url.startsWith('file:') || !isInAppUrl(url)) return;
+  if (!isAppPageUrl(url)) return;
   if (url === config.get('lastUrl')) return;
   config.set({ lastUrl: url });
 }
@@ -587,6 +643,7 @@ function prefsBounds() {
 function openPreferences() {
   try {
     if (prefsWindow && !prefsWindow.isDestroyed()) {
+      if (prefsWindow.isMinimized()) prefsWindow.restore();
       prefsWindow.show();
       prefsWindow.focus();
       return;
@@ -613,7 +670,7 @@ function openPreferences() {
     });
 
     if (prefsWindow.removeMenu) prefsWindow.removeMenu();
-    prefsWindow.loadFile(PREFS_HTML);
+    prefsWindow.loadFile(PREFS_HTML).catch((err) => log('preferences load failed', err));
     prefsWindow.once('ready-to-show', () => prefsWindow.show());
     prefsWindow.on('closed', () => {
       prefsWindow = null;
@@ -633,7 +690,7 @@ function applyLoginItem(enabled) {
   try {
     app.setLoginItemSettings(settings);
   } catch (err) {
-    console.error('[login-item]', err.message);
+    log('login item update failed', err);
   }
 }
 
@@ -703,7 +760,7 @@ function registerIpc() {
       await ses.clearHostResolverCache();
       config.set({ lastUrl: '' });
       log('site data cleared');
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(HOME);
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(HOME).catch(() => {});
       return { ok: true };
     } catch (err) {
       log('clear-data failed', err);
@@ -738,7 +795,7 @@ const actions = {
     } catch {
       /* about:blank or file: — fall through to navigation */
     }
-    mainWindow.loadURL(target);
+    mainWindow.loadURL(target).catch(() => {});
   },
 
   openInBrowser() {
@@ -746,7 +803,7 @@ const actions = {
   },
 
   openExternal(url) {
-    shell.openExternal(url).catch(() => {});
+    if (isSafeExternalUrl(url)) shell.openExternal(url).catch(() => {});
   },
 
   openDownloadsFolder() {
@@ -806,7 +863,7 @@ const actions = {
   openPreferences,
 
   about() {
-    dialog.showMessageBox(mainWindow || undefined, {
+    const options = {
       type: 'info',
       title: '关于 iCloud 桌面版',
       message: 'iCloud 桌面版',
@@ -820,7 +877,14 @@ const actions = {
         '账户、数据与界面均由 Apple 的 CloudOS 提供，本应用不代管任何凭据。'
       ].join('\n'),
       buttons: ['好']
-    });
+    };
+    // `showMessageBox(undefined, options)` is not a valid overload: without a
+    // live parent window the options object has to be the only argument.
+    const box =
+      mainWindow && !mainWindow.isDestroyed()
+        ? dialog.showMessageBox(mainWindow, options)
+        : dialog.showMessageBox(options);
+    box.catch(() => {});
   },
 
   quit() {
@@ -833,19 +897,19 @@ const actions = {
 // Deep links: icloud://photos, icloud://mail, ...
 // ---------------------------------------------------------------------------
 function handleDeepLink(rawUrl) {
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== 'icloud:') return false;
-
-  const rawId = (parsed.hostname || parsed.pathname.replace(/^\/+/, '') || 'home').toLowerCase();
-  const id = rawId.split('/')[0] || 'home';
-  showMainWindow();
+  const id = deepLinkTarget(rawUrl);
+  if (!id) return false;
   actions.openApp(id);
   return true;
+}
+
+/** Extracts the first `icloud://` route from this process' command line. */
+function deepLinkFromArgv(argv) {
+  for (const arg of argv || []) {
+    const id = deepLinkTarget(String(arg));
+    if (id) return id;
+  }
+  return null;
 }
 
 function registerProtocolClient() {
@@ -868,11 +932,12 @@ function registerProtocolClient() {
   }
 }
 
-function consumeArgv(argv) {
+function consumeArgv(argv, { deepLinks = true } = {}) {
   const list = (argv || []).map((a) => String(a));
   if (list.some((a) => a.toLowerCase() === '--preferences')) {
     openPreferences();
   }
+  if (!deepLinks) return false;
   for (const arg of list) {
     if (arg.toLowerCase().startsWith('icloud://')) {
       handleDeepLink(arg);
@@ -892,49 +957,91 @@ if (!gotLock) {
 } else {
   app.on('second-instance', (_event, argv) => {
     log('second-instance', argv.slice(1));
+    // A second launch can race the first window/session setup. Queue it so the
+    // startup sequence builds exactly one window against a fully configured
+    // session.
+    if (!startupComplete) {
+      pendingArgv = argv;
+      return;
+    }
     showMainWindow();
     consumeArgv(argv);
   });
 
   app.on('open-url', (event, url) => {
     event.preventDefault();
+    // macOS may deliver a URL before `ready` or while the startup sequence is
+    // still installing the session; opening a window then would run against a
+    // half-configured app and can leave a duplicate window behind.
+    if (!startupComplete) {
+      pendingDeepLink = url;
+      return;
+    }
     handleDeepLink(url);
   });
 
-  app.whenReady().then(() => {
-    log('ready', {
-      version: app.getVersion(),
-      electron: process.versions.electron,
-      chrome: process.versions.chrome,
-      userData: app.getPath('userData'),
-      argv: process.argv.slice(1)
+  app
+    .whenReady()
+    .then(() => {
+      log('ready', {
+        version: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        userData: app.getPath('userData'),
+        argv: process.argv.slice(1)
+      });
+      config.load();
+      mountCrashLogging();
+      app.setAppUserModelId(APP_ID);
+      registerIpc();
+      setupSession();
+      registerProtocolClient();
+
+      Menu.setApplicationMenu(buildMenu(actions));
+      updateNavState(); // nothing to go back to until the first page loads
+
+      tray = buildTray({ iconPath: TRAY_ICON_PATH, actions });
+      log('tray created');
+
+      if (config.get('launchAtLogin')) applyLoginItem(true);
+
+      // A protocol launch (`iCloud.exe icloud://photos`, or macOS delivering
+      // `open-url` before ready) should navigate straight to the target:
+      // loading the home/restored page first would start a second, visible
+      // navigation for the same window.
+      const pendingId = pendingDeepLink ? deepLinkTarget(pendingDeepLink) : null;
+      pendingDeepLink = null;
+      const startupId = pendingId || deepLinkFromArgv(process.argv);
+      createMainWindow(startupId ? urlFor(startupId) : undefined);
+      consumeArgv(process.argv, { deepLinks: false });
+
+      if (pendingArgv) {
+        const argv = pendingArgv;
+        pendingArgv = null;
+        showMainWindow();
+        consumeArgv(argv);
+      }
+
+      startupComplete = true;
+
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+        else showMainWindow();
+      });
+    })
+    .catch((err) => {
+      log('startup failed', err);
+      try {
+        dialog.showErrorBox('iCloud 启动失败', (err && err.message) || String(err));
+      } catch {
+        /* no display server / dialog unavailable */
+      }
+      app.quit();
     });
-    config.load();
-    mountCrashLogging();
-    app.setAppUserModelId(APP_ID);
-    registerIpc();
-    setupSession();
-    registerProtocolClient();
-
-    Menu.setApplicationMenu(buildMenu(actions));
-    updateNavState(); // nothing to go back to until the first page loads
-
-    tray = buildTray({ iconPath: TRAY_ICON_PATH, actions });
-    log('tray created');
-
-    if (config.get('launchAtLogin')) applyLoginItem(true);
-
-    createMainWindow();
-    consumeArgv(process.argv);
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
-      else showMainWindow();
-    });
-  });
 
   app.on('before-quit', () => {
     quitting = true;
+    flushZoom();
     config.flush();
   });
 

@@ -58,4 +58,23 @@ function appForUrl(rawUrl) {
   );
 }
 
-module.exports = { ORIGIN, APPS, urlFor, appForUrl, appAccelerator };
+/**
+ * Maps an `icloud://` URL to a route id: `icloud://photos`,
+ * `icloud://photos/album` and `icloud:///photos` all mean "photos".
+ *
+ * Returns null for every other scheme or malformed input. An unknown id is
+ * returned as-is; `urlFor` already falls back to the home route.
+ */
+function deepLinkTarget(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'icloud:' || parsed.username || parsed.password || parsed.port) return null;
+  const rawId = (parsed.hostname || parsed.pathname.replace(/^\/+/, '') || 'home').toLowerCase();
+  return rawId.split('/')[0] || 'home';
+}
+
+module.exports = { ORIGIN, APPS, urlFor, appForUrl, appAccelerator, deepLinkTarget };

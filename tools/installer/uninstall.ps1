@@ -15,10 +15,18 @@ $AppName    = 'iCloud'
 $AppId      = 'com.icloud.desktop'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\iCloud'
 $DataDir    = Join-Path $env:APPDATA 'iCloudDesktop'
+$InstallPrefix = $InstallDir.TrimEnd('\') + '\'
 
-Get-Process -Name 'iCloud' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, 'OrdinalIgnoreCase') } |
-  Stop-Process -Force -ErrorAction SilentlyContinue
+# Enumerating every process is deliberate: `$_.Path` throws for protected
+# processes, and a single unhandled error would abort the uninstall under
+# $ErrorActionPreference = 'Stop'.
+Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+  $path = $null
+  try { $path = $_.Path } catch { return }
+  if ($path -and $path.StartsWith($InstallPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+  }
+}
 Start-Sleep -Milliseconds 600
 
 foreach ($lnk in @(
@@ -33,7 +41,7 @@ foreach ($lnk in @(
 
 foreach ($key in @(
     'HKCU:\Software\Classes\icloud',
-    'HKCU:\Software\Classes\AppUserModelId\com.icloud.desktop'
+    "HKCU:\Software\Classes\AppUserModelId\$AppId"
   )) {
   if (Test-Path $key) {
     Remove-Item $key -Recurse -Force
@@ -42,8 +50,9 @@ foreach ($key in @(
 }
 
 if (Test-Path $InstallDir) {
-  $resolved = (Resolve-Path $InstallDir).Path
-  if ($resolved -like "$env:LOCALAPPDATA\Programs\iCloud*") {
+  $resolved = (Resolve-Path $InstallDir).Path.TrimEnd('\')
+  $expected = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+  if ($resolved -ieq $expected) {
     Remove-Item $resolved -Recurse -Force
     Write-Host "已删除程序目录 $resolved"
   } else {

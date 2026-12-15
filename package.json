@@ -9,7 +9,7 @@
   "license": "MIT",
   "scripts": {
     "start": "node tools/launch.js",
-    "test": "node tools/test-url-policy.js && node tools/test-downloads.js && node tools/test-shell.js",
+    "test": "node tools/test-syntax.js && node tools/test-url-policy.js && node tools/test-downloads.js && node tools/test-shell.js",
     "icon": "node tools/gen-icon.js",
     "package": "node tools/package.js",
     "dist": "electron-builder --win nsis --x64 --publish never"

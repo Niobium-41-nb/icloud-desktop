@@ -106,6 +106,7 @@ Electron 应用无法做成真正的单文件 exe：程序必须和 `resources\a
 | 原生窗口 | 中文菜单栏、窗口位置记忆、DPI 自适应、深浅色跟随系统 |
 | 托盘常驻 | 关闭窗口时留在托盘，后台保持同步；托盘菜单可直接跳到各模块 |
 | 系统通知 | 网页 Notification 转发为 Windows Toast，归属显示为 `iCloud` |
+| 权限边界 | 只向 Apple 白名单来源授予通知、全屏、剪贴板写入等能力，外部来源一律拒绝 |
 | 下载管理 | 默认存到「下载」，重名自动编号 `(1)(2)`，任务栏显示进度，完成可点击定位 |
 | 外部链接隔离 | 非 Apple 域名一律交给默认浏览器（链接与 30x 重定向同样拦截），防止在 iCloud 外壳里打开钓鱼页面 |
 | 右键菜单 | 复制 / 粘贴 / 撤销、拼写建议、复制链接地址、复制图片、检查元素 |
@@ -218,8 +219,9 @@ Windows Hello 通行密钥，「通过 iPhone 登录 / 使用通行密钥」也�
 src/
   main.js               主进程：窗口、会话、权限、下载、通知、深链接、导航历史
   preload.js            页面注入（只暴露一个只读标记，无特权通道）
-  navigation.js         域名与跳转策略（纯函数，可单测）
-  apps.js               CloudOS 模块路由表 + 加速键分配
+  navigation.js         域名、启动页与跳转策略（纯函数，可单测）
+  permissions.js        权限判定：来源白名单 + 能力白名单（纯函数，可单测）
+  apps.js               CloudOS 模块路由表 + 深链接解析 + 加速键分配
   context-menu.js       右键菜单（模板构建为纯函数，可单测）
   zoom.js               缩放档位与步进（纯函数，可单测）
   menu.js / tray.js     菜单与托盘
@@ -234,9 +236,10 @@ tools/
   gen-icon.js           纯 JS 生成 PNG/ICO 图标
   installer/            安装 / 卸载脚本
   cdp.js                开发用：通过 CDP 检查运行中的应用
-  test-url-policy.js    跳转策略与路由表断言
+  test-syntax.js        全部源码的语法预检（主进程也能在 CI 里先暴露拼写错误）
+  test-url-policy.js    跳转策略、启动页、深链接与路由表断言
   test-downloads.js     文件名净化、重名编号与进度聚合断言
-  test-shell.js         缩放、窗口几何、右键菜单与加速键断言
+  test-shell.js         缩放、窗口几何、权限、右键菜单与加速键断言
 electron-builder.yml    安装包配置（NSIS 目标、快捷方式、协议、卸载项）
 docs/
   REVERSE-ENGINEERING.md  逆向报告：站点架构、认证、约束、设计取舍
@@ -246,7 +249,7 @@ docs/
 
 ```powershell
 npm start                 # 启动
-npm test                  # 跳转策略、路由、下载、缩放、窗口几何与右键菜单断言
+npm test                  # 语法预检 + 跳转/启动页/深链接、下载、缩放、窗口几何、权限与右键菜单断言
 npm run icon              # 重新生成 assets\icon.png / icon.ico / tray.png
                           # icon.ico 内含 16–256 共 11 档，覆盖 100%/125%/150%/200% 缩放
 npm run package           # 便携目录 dist\iCloud-win32-x64

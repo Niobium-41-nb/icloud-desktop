@@ -17,8 +17,11 @@ check('leading dots', downloads.sanitizeFilename('../report.txt'), '_report.txt'
 check('trailing dots and spaces', downloads.sanitizeFilename('report. '), 'report');
 check('reserved device name', downloads.sanitizeFilename('CON.txt'), '_CON.txt');
 check('reserved device name without extension', downloads.sanitizeFilename('lpt1'), '_lpt1');
+check('reserved device name before a space', downloads.sanitizeFilename('CON .txt'), '_CON .txt');
 check('empty name', downloads.sanitizeFilename('...'), 'download');
 check('maximum name length', downloads.sanitizeFilename('x'.repeat(300)).length, 180);
+check('bidi override cannot spoof an extension', downloads.sanitizeFilename('invoice\u202Etxt.exe'), 'invoice_txt.exe');
+check('zero-width bidi isolate is stripped', downloads.sanitizeFilename('a\u2066b.txt'), 'a_b.txt');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icloud-downloads-test-'));
 try {

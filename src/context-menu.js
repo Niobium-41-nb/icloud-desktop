@@ -12,6 +12,7 @@
  */
 
 const { BrowserWindow, Menu, clipboard, shell } = require('electron');
+const { isSafeExternalUrl } = require('./navigation');
 
 const MAX_SUGGESTIONS = 5;
 
@@ -44,8 +45,10 @@ function buildTemplate(params, contents) {
 
   if (params.linkURL) {
     const url = params.linkURL;
+    if (isSafeExternalUrl(url)) {
+      items.push({ label: '在默认浏览器中打开链接', click: () => shell.openExternal(url).catch(() => {}) });
+    }
     items.push(
-      { label: '在默认浏览器中打开链接', click: () => shell.openExternal(url) },
       { label: '复制链接地址', click: () => clipboard.writeText(url) },
       { type: 'separator' }
     );

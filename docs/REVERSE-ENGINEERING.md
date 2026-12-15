@@ -281,7 +281,7 @@ isBrowserVersionAtLeast({chrome: N, safari: N, otherwise})
 | --- | --- | --- |
 | 怎么承载页面 | XFO/CSP 禁止外嵌 | Electron 主窗口直接 `loadURL` 该 origin |
 | 浏览器身份 | UA 嗅探 + 版本门槛 | `app.userAgentFallback` = 匹配内核版本的 Chrome UA |
-| 登录 | `web_message` iframe + 第三方 Cookie | 不拦截、不注入；权限策略只放行 notifications / fullscreen / clipboard-write 等 |
+| 登录 | `web_message` iframe + 第三方 Cookie | 不拦截、不注入；权限按来源白名单放行 notifications / fullscreen / clipboard-write 等 |
 | 通知 | 页面用 `new Notification()` + SW push | 系统权限放行 → Windows Toast；用带 AppUserModelID 的开始菜单快捷方式让归属显示为 `iCloud` |
 | 弹窗 | iWork 文档、账号管理用 `window.open` | 同 session 子窗口；源不在白名单则交给默认浏览器 |
 | 外链 | 官网/支持页都在 `apple.com` | 只有 `icloud.com(.cn)`、`idmsa.apple.com`、`appleid.apple.com` 留在应用内，其余 `shell.openExternal` |
@@ -289,7 +289,7 @@ isBrowserVersionAtLeast({chrome: N, safari: N, otherwise})
 | 后台存活 | 站点靠长连接收更新 | `backgroundThrottling: false` + 关闭到托盘 |
 | 深链接 | 无（站点无自定义协议） | 外壳新增 `icloud://<module>`，映射到 `/photos/` 等路由 |
 
-**[观测]** 白名单实测（`tools/test-url-policy.js`，27 条断言全部通过）：
+**[观测]** 白名单实测（`tools/test-url-policy.js`，64 条断言全部通过）：
 
 ```
 https://www.icloud.com.cn.evil.example/   → 外部
@@ -356,7 +356,7 @@ https://idmsa.apple.com/...               → 应用内
 
 | 脚本 | 覆盖范围 |
 | --- | --- |
-| `npm test`（`tools/test-url-policy.js`） | 跳转白名单、快捷协议、路由表 —— 27 条断言 |
+| `npm test`（`tools/test-url-policy.js`） | 跳转白名单、启动页、深链接、快捷协议、路由表 —— 64 条断言 |
 | `node tools/cdp.js eval "<expr>"` | 在运行中的应用里执行表达式（UA、特性探测、存储） |
 | `node tools/cdp.js shot <file>` | 抓取应用内页面截图 |
 
