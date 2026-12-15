@@ -157,6 +157,14 @@ public static class ShellShortcut {
     if (pv.vt != 31 || pv.pointer == IntPtr.Zero) return null;
     return Marshal.PtrToStringUni(pv.pointer);
   }
+
+  public static string ReadTarget(string lnkPath) {
+    var link = (IShellLinkW)new CShellLink();
+    ((IPersistFile)link).Load(lnkPath, 0);
+    var target = new StringBuilder(1024);
+    link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
+    return target.ToString();
+  }
 }
 '@
 
@@ -173,6 +181,27 @@ function New-AppShortcut([string]$linkPath) {
   return $linkPath
 }
 
+# Earlier development runs left `Electron.lnk` (→ node_modules\electron\dist\
+# electron.exe) carrying the production AUMID. Explorer then draws that
+# shortcut's name and atom icon for the installed app. Remove only that exact
+# stale shape before creating the real shortcut.
+function Remove-StaleDevShortcut {
+  $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Electron.lnk'
+  if (-not (Test-Path $lnk)) { return }
+  try {
+    $target = [ShellShortcut]::ReadTarget($lnk)
+    $aumid = [ShellShortcut]::ReadAumid($lnk)
+    if ($aumid -eq $AppId -and [System.IO.Path]::GetFileName($target) -ieq 'electron.exe') {
+      Remove-Item $lnk -Force
+      Write-Step "已清理开发残留快捷方式: $lnk"
+    }
+  } catch {
+    Write-Warning "检查残留快捷方式失败: $($_.Exception.Message)"
+  }
+}
+
+Remove-StaleDevShortcut
+
 $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) "$AppName.lnk"
 New-AppShortcut $startMenu | ForEach-Object { Write-Step "开始菜单快捷方式: $_" }
 
@@ -180,6 +209,16 @@ if (-not $NoDesktopShortcut) {
   $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) "$AppName.lnk"
   New-AppShortcut $desktop | ForEach-Object { Write-Step "桌面快捷方式: $_" }
 }
+
+# --- 2b. AppUserModelID 图标 -----------------------------------------------
+# A previous development build may have registered this ID with a dist path.
+# Pin it to the installed executable so toasts keep their icon after dist/ is
+# cleaned up.
+$appIdKey = "HKCU:\Software\Classes\AppUserModelId\$AppId"
+New-Item -Path $appIdKey -Force | Out-Null
+Set-ItemProperty -Path $appIdKey -Name DisplayName -Value $AppName
+Set-ItemProperty -Path $appIdKey -Name IconUri -Value $exe
+Write-Step "已注册 AppUserModelID 图标"
 
 # --- 3. 协议注册 -----------------------------------------------------------
 $proto = "HKCU:\Software\Classes\icloud"

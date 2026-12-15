@@ -20,7 +20,9 @@ const DEFAULTS = {
   askWhereToSave: false,
   /** 'home' = always start on the iCloud home screen, 'last' = resume last route */
   startPage: 'last',
-  lastUrl: ''
+  lastUrl: '',
+  /** App version whose Windows AUMID icon registration has been checked. */
+  aumidIconVersion: ''
 };
 
 let state = { ...DEFAULTS };
@@ -48,6 +50,7 @@ function coerce(raw) {
   out.askWhereToSave = raw.askWhereToSave === true;
   out.startPage = raw.startPage === 'home' ? 'home' : 'last';
   out.lastUrl = typeof raw.lastUrl === 'string' ? raw.lastUrl : '';
+  out.aumidIconVersion = typeof raw.aumidIconVersion === 'string' ? raw.aumidIconVersion : '';
   return out;
 }
 

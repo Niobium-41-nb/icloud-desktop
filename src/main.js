@@ -10,7 +10,9 @@
  * external-link isolation and deep links.
  */
 
+const fs = require('fs');
 const path = require('path');
+const { execFile } = require('child_process');
 const {
   app, BrowserWindow, Menu, shell, dialog, session, screen,
   nativeTheme, ipcMain, Notification
@@ -29,14 +31,16 @@ const { buildTray } = require('./tray');
 const { ORIGIN, urlFor, appForUrl, deepLinkTarget } = require('./apps');
 const { isInAppUrl, isAppPageUrl, isSafeExternalUrl } = require('./navigation');
 const { permissionDecision } = require('./permissions');
+const { appUserModelId, aumidIconName, isStaleDevShortcut } = require('./identity');
 const downloads = require('./downloads');
 const zoom = require('./zoom');
 const contextMenu = require('./context-menu');
 const { log } = require('./log');
 
-const APP_ID = 'com.icloud.desktop';
+const APP_ID = appUserModelId(app.isPackaged);
 const ROOT = path.join(__dirname, '..');
 const ICON_PATH = path.join(ROOT, 'assets', 'icon.png');
+const ICON_ICO_PATH = path.join(ROOT, 'assets', 'icon.ico');
 const TRAY_ICON_PATH = path.join(ROOT, 'assets', 'tray.png');
 const PREFS_HTML = path.join(__dirname, 'preferences.html');
 const ERROR_HTML = path.join(__dirname, 'error.html');
@@ -948,6 +952,123 @@ function consumeArgv(argv, { deepLinks = true } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Windows app identity
+// ---------------------------------------------------------------------------
+/**
+ * A development run used to share the production AppUserModelID. A manually
+ * created Start Menu shortcut (`Electron.lnk` → electron.exe) then claimed the
+ * installed app's taskbar group, so Windows drew the Electron atom and label
+ * instead of iCloud's cloud. Remove only that exact stale shape; shortcuts that
+ * point anywhere else are left alone.
+ *
+ * Returns true when a shortcut was removed. Explorer reads Start Menu
+ * shortcuts while the taskbar button is created, so the icon may keep the old
+ * identity until the next launch; the caller restarts once in that case.
+ */
+function removeStaleDevShortcut() {
+  if (process.platform !== 'win32' || !app.isPackaged) return false;
+
+  const link = path.join(
+    app.getPath('appData'),
+    'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Electron.lnk'
+  );
+
+  try {
+    if (!fs.existsSync(link)) return false;
+    const details = shell.readShortcutLink(link);
+    if (!isStaleDevShortcut(details)) return false;
+    fs.unlinkSync(link);
+    log('removed stale dev shortcut', { link, target: details.target });
+    return true;
+  } catch (err) {
+    log('stale dev shortcut cleanup failed', err);
+    return false;
+  }
+}
+
+/**
+ * Keeps the AUMID icon outside every build directory. A development build used
+ * to point `IconUri` at `dist\...\iCloud.exe`; after `dist/` was cleaned up the
+ * toast icon broke. A versioned copy under userData is valid no matter which
+ * copy of the app is running, and a new file name sidesteps Explorer's icon
+ * cache when the artwork changes.
+ */
+function aumidIconFile() {
+  return path.join(app.getPath('userData'), aumidIconName(app.getVersion()));
+}
+
+function writeAumidIcon() {
+  const target = aumidIconFile();
+  const dir = path.dirname(target);
+  const name = path.basename(target);
+
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(target)) {
+      // readFile/writeFile go through Electron's asar layer; the source lives
+      // inside app.asar in both the installer and the portable build.
+      const tmp = `${target}.tmp`;
+      fs.writeFileSync(tmp, fs.readFileSync(ICON_ICO_PATH));
+      fs.renameSync(tmp, target);
+    }
+
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry !== name && /^app-icon-.*\.ico$/.test(entry)) {
+        try { fs.unlinkSync(path.join(dir, entry)); } catch { /* in use */ }
+      }
+    }
+    return target;
+  } catch (err) {
+    log('aumid icon copy failed', err);
+    return null;
+  }
+}
+
+/**
+ * Repoints an AUMID registration left by an earlier build at the current icon.
+ * Once per version is enough; the icon file name changes with the version.
+ */
+function repairAppIdIcon() {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  const current = config.get('aumidIconVersion') === app.getVersion();
+  if (current && fs.existsSync(aumidIconFile())) return;
+
+  const icon = writeAumidIcon() || process.execPath;
+  const key = `HKCU\\Software\\Classes\\AppUserModelId\\${APP_ID}`;
+  const done = () => config.set({ aumidIconVersion: app.getVersion() });
+
+  execFile('reg.exe', ['query', key], { windowsHide: true }, (queryError) => {
+    if (queryError) {
+      // Windows creates the key from the installed shortcut when the first
+      // toast fires; without a key there is nothing stale to repair.
+      done();
+      return;
+    }
+
+    const values = [
+      ['DisplayName', 'iCloud'],
+      ['IconUri', icon]
+    ];
+    let pending = values.length;
+
+    for (const [name, value] of values) {
+      execFile(
+        'reg.exe',
+        ['add', key, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'],
+        { windowsHide: true },
+        (addError) => {
+          if (addError) log('aumid icon repair failed', addError);
+          if (--pending === 0) {
+            done();
+            log('aumid icon repaired', { icon });
+          }
+        }
+      );
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // App lifecycle
 // ---------------------------------------------------------------------------
 const gotLock = app.requestSingleInstanceLock();
@@ -992,6 +1113,16 @@ if (!gotLock) {
       });
       config.load();
       mountCrashLogging();
+      if (removeStaleDevShortcut()) {
+        // The stale shortcut is gone, but Explorer already cached its icon for
+        // this AUMID. Restarting before any window exists picks up the clean
+        // identity on the first launch after upgrading.
+        log('restarting to refresh taskbar identity');
+        app.relaunch();
+        app.exit(0);
+        return;
+      }
+      repairAppIdIcon();
       app.setAppUserModelId(APP_ID);
       registerIpc();
       setupSession();

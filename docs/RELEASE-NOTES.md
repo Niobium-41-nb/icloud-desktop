@@ -1,3 +1,17 @@
+## v1.0.5 更新
+
+- 修复任务栏显示 Electron 原子图标和「Electron」名称的问题：早期开发留在开始菜单的
+  `Electron.lnk` 指向 `node_modules\electron\dist\electron.exe`，却带着正式的
+  AppUserModelID `com.icloud.desktop`，Windows 因此用它的名称与图标作为任务栏分组。
+  安装脚本与应用启动时会清理这一残留快捷方式；若启动时才发现残留，应用会在创建窗口前
+  自动重启一次，让任务栏立即恢复显示 iCloud 云图标，无需手动退出再打开。
+- 未打包的开发运行改用独立的 `com.icloud.desktop.dev`，不再占用正式版本的身份，
+  避免再次污染任务栏分组、通知归属与跳转列表。
+- 修复 AUMID 图标仍指向旧开发构建目录的问题：每个版本首次启动时把图标复制到
+  `%APPDATA%\iCloudDesktop` 下的版本化文件，并让 AppUserModelID 指向该副本，
+  不再依赖可能被清理或升级替换的构建目录；安装脚本也会写入正确图标。
+- 测试：新增 12 条应用身份断言，`npm test` 覆盖 25 个源码文件、141 项断言。
+
 ## v1.0.4 更新
 
 - 深链接冷启动直接打开目标模块（`icloud://photos` 等），不再先加载首页再跳转；
